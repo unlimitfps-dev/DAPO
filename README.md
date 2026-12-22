@@ -1,0 +1,41 @@
+# dapo
+
+Windows 桌面 YouTube 音樂播放器，以 Rust、egui、Symphonia、rodio 與 yt-dlp 製作。
+
+## 需求
+
+- Rust 工具鏈（`cargo`）
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+- 可播放音訊的輸出裝置
+
+發佈時可將執行檔與 yt-dlp 整理為：
+
+```text
+Dapo/
+├── dapo.exe
+├── lib/
+│   └── yt-dlp.exe
+└── settings/
+    └── settings.ini
+```
+
+程式會優先從執行檔旁 `lib` 目錄的 `yt-dlp.exe` 尋找工具，也支援 `lib/yt-dlp/yt-dlp.exe`，找不到才使用 `PATH`。開發執行時也會從專案目錄的 `lib` 尋找。加入 YouTube 影片網址後，yt-dlp 會讀取曲名、作者與縮圖，並解析 HTTPS M4A 音訊網址及必要的 HTTP 標頭。播放時以 HTTPS Range 請求分段讀取，背景由 Symphonia 解碼並預緩衝，再交給 rodio 播放；音訊片段只暫存在記憶體，不建立完整音檔或暫存檔。若串流網址過期或伺服器暫拒 Range 請求，程式會重新解析網址並重試。不支援 Range 的來源會回報錯誤。mpv 與 FFmpeg 不再是播放需求。
+
+播放模式、音量、Overlay 位置及不透明度會保存至 `settings/settings.ini`，下次啟動時自動載入。
+
+視窗圖標使用 `assets/icon.png`，Windows 執行檔圖標使用 `assets/icon.ico`；更新圖標時請同步更新兩個檔案。
+
+## 執行
+
+```powershell
+cargo run
+```
+
+使用底部播放控制列可播放／暫停、停止、切換下一首、拖曳曲目時間軸、調整音量，並依序切換一般（按佇列播放至最後一首後停止）、單曲循環、全部循環與隨機播放模式。設定頁可調整 Overlay 的螢幕位置與不透明度。主視窗失焦且已有曲目時，會顯示無邊框的最上層「Now Playing」視窗，呈現曲名、作者與縮圖。
+
+## 測試與發布建置
+
+```powershell
+cargo test
+cargo build --release
+```
