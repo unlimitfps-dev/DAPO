@@ -2,8 +2,15 @@
 
 use eframe::egui;
 use egui::{Color32, RichText, Vec2};
+#[cfg(windows)]
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 use serde_json::Value;
+#[cfg(windows)]
+use souvlaki::{
+    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
+    SeekDirection,
+};
 use std::{
     collections::VecDeque,
     fs,
@@ -30,6 +37,12 @@ use symphonia::{
     default::{get_codecs, get_probe},
 };
 use url::Url;
+#[cfg(windows)]
+use windows::{
+    core::factory,
+    Media::{MediaPlaybackType, SystemMediaTransportControls},
+    Win32::{Foundation::HWND, System::WinRT::ISystemMediaTransportControlsInterop},
+};
 
 const BG: Color32 = Color32::from_rgb(12, 13, 17);
 const PANEL: Color32 = Color32::from_rgb(20, 21, 27);
@@ -190,6 +203,7 @@ struct Track {
     title: String,
     author: String,
     thumbnail: Option<egui::TextureHandle>,
+    thumbnail_url: Option<String>,
 }
 
 enum BackendCommand {
@@ -229,9 +243,12 @@ enum AppMessage {
         track_id: u64,
         title: String,
         author: String,
+        thumbnail_url: Option<String>,
         image: Option<Vec<u8>>,
         image_error: Option<String>,
     },
+    #[cfg(windows)]
+    MediaControl(MediaControlEvent),
     Eof {
         generation: u64,
         reached: bool,
@@ -287,6 +304,14 @@ struct PlayerApp {
     worker_handle: Option<thread::JoinHandle<()>>,
     messages_tx: Sender<AppMessage>,
     messages_rx: Receiver<AppMessage>,
+    #[cfg(windows)]
+    media_controls: Option<MediaControls>,
+    #[cfg(windows)]
+    media_hwnd: Option<usize>,
+    #[cfg(windows)]
+    media_metadata_signature: Option<(Option<u64>, String, String, Option<String>, Option<u64>)>,
+    #[cfg(windows)]
+    media_playback_signature: Option<(bool, bool, u64)>,
 }
 
 impl PlayerApp {
@@ -340,6 +365,14 @@ impl PlayerApp {
             worker_handle: Some(worker_handle),
             messages_tx,
             messages_rx,
+            #[cfg(windows)]
+            media_controls: None,
+            #[cfg(windows)]
+            media_hwnd: None,
+            #[cfg(windows)]
+            media_metadata_signature: None,
+            #[cfg(windows)]
+            media_playback_signature: None,
         }
     }
 
@@ -369,6 +402,7 @@ impl PlayerApp {
             title: "Loading track...".to_owned(),
             author: "YouTube".to_owned(),
             thumbnail: None,
+            thumbnail_url: None,
         });
         self.input.clear();
         if !playback_active || self.selected.is_none() {
@@ -417,6 +451,7 @@ impl PlayerApp {
                                 track_id,
                                 title,
                                 author,
+                                thumbnail_url: thumbnail_url.map(str::to_owned),
                                 image,
                                 image_error,
                             });
@@ -490,6 +525,49 @@ impl PlayerApp {
         self.playing = true;
         self.paused = false;
         self.status = format!("Loading audio for {}", track.title);
+    }
+
+    fn toggle_playback(&mut self) {
+        if self.playing || self.paused {
+            if let Err(error) = self.backend_tx.send(BackendCommand::TogglePause) {
+                self.status = format!("Could not toggle playback: {error}");
+                return;
+            }
+            self.playing = !self.playing;
+            self.paused = !self.paused;
+        } else if let Some(index) = self.selected {
+            self.play_index(index);
+        }
+    }
+
+    fn stop_playback(&mut self) {
+        if let Err(error) = self.backend_tx.send(BackendCommand::Stop) {
+            self.status = format!("Could not stop playback: {error}");
+            return;
+        }
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.eof_check_pending = false;
+        self.playback_position = 0.0;
+        self.playback_duration = None;
+        self.seeking = false;
+        self.seek_pending = false;
+        self.playing = false;
+        self.paused = false;
+        self.status = "Playback stopped".to_owned();
+    }
+
+    fn next_track(&mut self) {
+        if let Some(next) = self.manual_next_track_index() {
+            self.play_index(next);
+        } else {
+            self.stop_playback();
+        }
+    }
+
+    fn previous_track(&mut self) {
+        if let Some(index) = self.selected {
+            self.play_index(index.saturating_sub(1));
+        }
     }
 
     fn advance_after_end(&mut self) {
@@ -620,12 +698,14 @@ impl PlayerApp {
                     track_id,
                     title,
                     author,
+                    thumbnail_url,
                     image,
                     image_error,
                 } => {
                     if let Some(track) = self.tracks.iter_mut().find(|track| track.id == track_id) {
                         track.title = title;
                         track.author = author;
+                        track.thumbnail_url = thumbnail_url;
                         let mut cover_error = image_error;
                         if let Some(image) = image {
                             match image::load_from_memory(&image) {
@@ -655,6 +735,8 @@ impl PlayerApp {
                         }
                     }
                 }
+                #[cfg(windows)]
+                AppMessage::MediaControl(event) => self.handle_media_control(event),
                 AppMessage::Eof {
                     generation,
                     reached,
@@ -735,6 +817,143 @@ impl PlayerApp {
                 self.last_eof_check = Instant::now();
             }
             Err(error) => self.status = format!("Could not query playback state: {error}"),
+        }
+    }
+
+    #[cfg(windows)]
+    fn handle_media_control(&mut self, event: MediaControlEvent) {
+        match event {
+            MediaControlEvent::Play => {
+                if self.paused {
+                    self.toggle_playback();
+                } else if !self.playing {
+                    if let Some(index) = self.selected {
+                        self.play_index(index);
+                    }
+                }
+            }
+            MediaControlEvent::Pause => {
+                if self.playing {
+                    self.toggle_playback();
+                }
+            }
+            MediaControlEvent::Toggle => self.toggle_playback(),
+            MediaControlEvent::Next => self.next_track(),
+            MediaControlEvent::Previous => self.previous_track(),
+            MediaControlEvent::Stop => self.stop_playback(),
+            MediaControlEvent::Seek(direction) => {
+                let offset = match direction {
+                    SeekDirection::Forward => 10.0,
+                    SeekDirection::Backward => -10.0,
+                };
+                self.seek_to(self.playback_position + offset);
+            }
+            MediaControlEvent::SeekBy(direction, amount) => {
+                let offset = amount.as_secs_f64()
+                    * match direction {
+                        SeekDirection::Forward => 1.0,
+                        SeekDirection::Backward => -1.0,
+                    };
+                self.seek_to(self.playback_position + offset);
+            }
+            MediaControlEvent::SetPosition(position) => {
+                self.seek_to(position.0.as_secs_f64());
+            }
+            MediaControlEvent::SetVolume(volume) => {
+                if volume.is_finite() {
+                    self.volume = volume.clamp(0.0, 1.0);
+                    self.settings_dirty = true;
+                    if let Err(error) = self
+                        .backend_tx
+                        .send(BackendCommand::SetVolume(self.volume * 100.0))
+                    {
+                        self.status = format!("Could not set volume: {error}");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(windows)]
+    fn seek_to(&mut self, position: f64) {
+        let Some(duration) = self.playback_duration else {
+            return;
+        };
+        self.playback_position = position.clamp(0.0, duration);
+        self.seek_pending = true;
+        if let Err(error) = self.backend_tx.send(BackendCommand::Seek(
+            self.playback_position,
+            self.playback_generation,
+        )) {
+            self.seek_pending = false;
+            self.status = format!("Could not seek playback: {error}");
+        }
+    }
+
+    #[cfg(windows)]
+    fn sync_media_controls(&mut self) {
+        let Some(controls) = self.media_controls.as_mut() else {
+            return;
+        };
+        let selected = self.selected.and_then(|index| self.tracks.get(index));
+        let duration_millis = self
+            .playback_duration
+            .filter(|duration| duration.is_finite() && *duration > 0.0)
+            .map(|duration| (duration * 1000.0) as u64);
+        let (track_id, title, artist, cover_url, duration_millis) = match selected {
+            Some(track) => (
+                Some(track.id),
+                track.title.clone(),
+                track.author.clone(),
+                track.thumbnail_url.clone(),
+                duration_millis,
+            ),
+            None => (
+                None,
+                "Nothing playing".to_owned(),
+                String::new(),
+                None,
+                None,
+            ),
+        };
+        let signature = (track_id, title, artist, cover_url, duration_millis);
+        if self.media_metadata_signature.as_ref() != Some(&signature) {
+            if track_id.is_none() {
+                if let Some(hwnd) = self.media_hwnd {
+                    if let Err(error) = clear_media_artwork(hwnd) {
+                        eprintln!("Could not clear Windows media artwork: {error}");
+                    }
+                }
+            }
+            let metadata = MediaMetadata {
+                title: Some(&signature.1),
+                artist: Some(&signature.2),
+                cover_url: signature.3.as_deref(),
+                duration: signature.4.map(Duration::from_millis),
+                ..Default::default()
+            };
+            match controls.set_metadata(metadata) {
+                Ok(()) => self.media_metadata_signature = Some(signature),
+                Err(error) => eprintln!("Could not update Windows media metadata: {error}"),
+            }
+        }
+
+        let position_millis = (self.playback_position.max(0.0) * 1000.0) as u64;
+        let playback_signature = (self.playing, self.paused, position_millis / 1000);
+        if self.media_playback_signature != Some(playback_signature) {
+            let progress = Some(MediaPosition(Duration::from_millis(position_millis)));
+            let playback = if self.playing {
+                MediaPlayback::Playing { progress }
+            } else if self.paused {
+                MediaPlayback::Paused { progress }
+            } else {
+                MediaPlayback::Stopped
+            };
+            match controls.set_playback(playback) {
+                Ok(()) => self.media_playback_signature = Some(playback_signature),
+                Err(error) => eprintln!("Could not update Windows media playback status: {error}"),
+            }
         }
     }
 
@@ -1357,17 +1576,7 @@ impl eframe::App for PlayerApp {
                                 .corner_radius(12),
                             );
                             if toggle.clicked() {
-                                if self.playing {
-                                    let _ = self.backend_tx.send(BackendCommand::TogglePause);
-                                    self.playing = false;
-                                    self.paused = true;
-                                } else if self.paused {
-                                    let _ = self.backend_tx.send(BackendCommand::TogglePause);
-                                    self.playing = true;
-                                    self.paused = false;
-                                } else if let Some(index) = self.selected {
-                                    self.play_index(index);
-                                }
+                                self.toggle_playback();
                             }
                             if ui
                                 .add(
@@ -1376,16 +1585,7 @@ impl eframe::App for PlayerApp {
                                 )
                                 .clicked()
                             {
-                                let _ = self.backend_tx.send(BackendCommand::Stop);
-                                self.playback_generation = self.playback_generation.wrapping_add(1);
-                                self.eof_check_pending = false;
-                                self.playback_position = 0.0;
-                                self.playback_duration = None;
-                                self.seeking = false;
-                                self.seek_pending = false;
-                                self.playing = false;
-                                self.paused = false;
-                                self.status = "Playback stopped".to_owned();
+                                self.stop_playback();
                             }
                             if ui
                                 .add(
@@ -1394,21 +1594,7 @@ impl eframe::App for PlayerApp {
                                 )
                                 .clicked()
                             {
-                                if let Some(next) = self.manual_next_track_index() {
-                                    self.play_index(next);
-                                } else {
-                                    let _ = self.backend_tx.send(BackendCommand::Stop);
-                                    self.playback_generation =
-                                        self.playback_generation.wrapping_add(1);
-                                    self.eof_check_pending = false;
-                                    self.playback_position = 0.0;
-                                    self.playback_duration = None;
-                                    self.seeking = false;
-                                    self.seek_pending = false;
-                                    self.playing = false;
-                                    self.paused = false;
-                                    self.status = "Playback stopped".to_owned();
-                                }
+                                self.next_track();
                             }
                             let mode = ui.add(
                                 egui::Button::new(
@@ -1472,6 +1658,8 @@ impl eframe::App for PlayerApp {
             });
 
         self.draw_overlay(context);
+        #[cfg(windows)]
+        self.sync_media_controls();
         context.request_repaint_after(Duration::from_millis(200));
     }
 }
@@ -1500,6 +1688,20 @@ impl Drop for PlayerApp {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    {
+        if let Err(error) = unsafe {
+            windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(windows::core::w!(
+                "DAPO.DesktopPlayer"
+            ))
+        } {
+            eprintln!("Could not set the DAPO application identity: {error}");
+        }
+        if let Err(error) = register_start_menu_shortcut() {
+            eprintln!("Could not register the DAPO Start menu shortcut: {error}");
+        }
+    }
+
     let icon_image = image::load_from_memory(include_bytes!("../assets/icon.png"))
         .expect("assets/icon.png must be a valid image")
         .into_rgba8();
@@ -1523,9 +1725,178 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|creation_context| {
             install_japanese_font(&creation_context.egui_ctx)?;
-            Ok(Box::new(PlayerApp::new()))
+            let mut app = PlayerApp::new();
+            #[cfg(windows)]
+            {
+                if let Some((controls, hwnd)) =
+                    create_media_controls(creation_context, app.messages_tx.clone())
+                {
+                    app.media_controls = Some(controls);
+                    app.media_hwnd = Some(hwnd);
+                }
+            }
+            Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(windows)]
+fn register_start_menu_shortcut() -> Result<(), String> {
+    use std::{mem::ManuallyDrop, os::windows::ffi::OsStrExt, path::PathBuf};
+    use windows::{
+        core::{Interface, PCWSTR},
+        Win32::UI::Shell::PropertiesSystem::IPropertyStore,
+        Win32::{
+            Storage::EnhancedStorage::PKEY_AppUserModel_ID,
+            System::Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile,
+                StructuredStorage::{
+                    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+                },
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+            },
+            System::Variant::VT_LPWSTR,
+            UI::Shell::{IShellLinkW, SHStrDupW, ShellLink},
+        },
+    };
+
+    struct ComApartment(bool);
+
+    impl Drop for ComApartment {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
+
+    let app_data =
+        std::env::var_os("APPDATA").ok_or_else(|| "APPDATA is not available".to_owned())?;
+    let programs_dir = PathBuf::from(app_data)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs");
+    fs::create_dir_all(&programs_dir)
+        .map_err(|error| format!("Could not create {}: {error}", programs_dir.display()))?;
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("Could not determine the executable path: {error}"))?;
+    let shortcut = programs_dir.join("dapo.lnk");
+    let wide_executable: Vec<u16> = executable
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let wide_working_dir: Vec<u16> = executable
+        .parent()
+        .ok_or_else(|| "The executable has no parent directory".to_owned())?
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let wide_shortcut: Vec<u16> = shortcut
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let init_result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if init_result.is_err() && init_result.0 != RPC_E_CHANGED_MODE {
+        return Err(format!("Could not initialize COM: {init_result:?}"));
+    }
+    let _apartment = ComApartment(init_result.is_ok());
+
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+            .map_err(|error| error.to_string())?;
+        link.SetPath(PCWSTR(wide_executable.as_ptr()))
+            .map_err(|error| error.to_string())?;
+        link.SetWorkingDirectory(PCWSTR(wide_working_dir.as_ptr()))
+            .map_err(|error| error.to_string())?;
+        link.SetIconLocation(PCWSTR(wide_executable.as_ptr()), 0)
+            .map_err(|error| error.to_string())?;
+        let property_store: IPropertyStore = link.cast().map_err(|error| error.to_string())?;
+        let wide_app_id: Vec<u16> = "DAPO.DesktopPlayer"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let app_id_string =
+            SHStrDupW(PCWSTR(wide_app_id.as_ptr())).map_err(|error| error.to_string())?;
+        let app_id = PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt: VT_LPWSTR,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: PROPVARIANT_0_0_0 {
+                        pwszVal: app_id_string,
+                    },
+                }),
+            },
+        };
+        property_store
+            .SetValue(&PKEY_AppUserModel_ID, &app_id)
+            .map_err(|error| error.to_string())?;
+        property_store.Commit().map_err(|error| error.to_string())?;
+        let persist_file: IPersistFile = link.cast().map_err(|error| error.to_string())?;
+        persist_file
+            .Save(PCWSTR(wide_shortcut.as_ptr()), true)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn create_media_controls(
+    context: &eframe::CreationContext<'_>,
+    events: Sender<AppMessage>,
+) -> Option<(MediaControls, usize)> {
+    let hwnd = match context.window_handle() {
+        Ok(handle) => match handle.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as *mut std::ffi::c_void),
+            _ => None,
+        },
+        Err(error) => {
+            eprintln!("Could not get the app window handle for media controls: {error}");
+            None
+        }
+    }?;
+    let mut controls = match MediaControls::new(PlatformConfig {
+        display_name: "DAPO",
+        dbus_name: "com.dapo.player",
+        hwnd: Some(hwnd),
+    }) {
+        Ok(controls) => controls,
+        Err(error) => {
+            eprintln!("Could not initialize Windows media controls: {error}");
+            return None;
+        }
+    };
+    if let Err(error) = controls.attach(move |event| {
+        if let Err(error) = events.send(AppMessage::MediaControl(event)) {
+            eprintln!("Could not dispatch Windows media control event: {error}");
+        }
+    }) {
+        eprintln!("Could not attach Windows media control events: {error}");
+        return None;
+    }
+    Some((controls, hwnd as usize))
+}
+
+#[cfg(windows)]
+fn clear_media_artwork(hwnd: usize) -> windows::core::Result<()> {
+    let interop = factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
+    let controls = unsafe {
+        interop.GetForWindow::<SystemMediaTransportControls>(HWND(hwnd as *mut std::ffi::c_void))
+    }?;
+    let updater = controls.DisplayUpdater()?;
+    updater.ClearAll()?;
+    updater.SetType(MediaPlaybackType::Music)?;
+    updater.Update()?;
+    Ok(())
 }
 
 fn install_japanese_font(context: &egui::Context) -> Result<(), std::io::Error> {

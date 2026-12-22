@@ -6,7 +6,11 @@ fn main() {
     }
 
     let mut resource = winres::WindowsResource::new();
-    resource.set_icon("assets/icon.ico");
+    resource
+        .set_icon("assets/icon.ico")
+        .set("FileDescription", "dapo")
+        .set("ProductName", "dapo")
+        .set("OriginalFilename", "dapo.exe");
     resource
         .compile()
         .expect("could not embed assets/icon.ico into the Windows executable");
