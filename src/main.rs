@@ -1,4 +1,3 @@
-
 // Copyright (c) 2026 Your Name / Organization.
 // Licensed under the Custom Source-Available Software License, Version 1.0.
 // See the LICENSE file in the project root for full terms.
@@ -211,6 +210,14 @@ struct Track {
     thumbnail_url: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+struct YtDlpTrack {
+    url: String,
+    title: String,
+    author: String,
+    thumbnail_url: Option<String>,
+}
+
 enum BackendCommand {
     Play(String, u64),
     StreamReady {
@@ -244,13 +251,14 @@ enum AppMessage {
         audio_available: bool,
         ytdlp_available: bool,
     },
-    Metadata {
+    TracksResolved {
+        tracks: Vec<YtDlpTrack>,
+        is_playlist: bool,
+    },
+    CoverLoaded {
         track_id: u64,
-        title: String,
-        author: String,
-        thumbnail_url: Option<String>,
         image: Option<Vec<u8>>,
-        image_error: Option<String>,
+        error: Option<String>,
     },
     #[cfg(windows)]
     MediaControl(MediaControlEvent),
@@ -384,7 +392,7 @@ impl PlayerApp {
     fn add_track(&mut self) {
         let url = self.input.trim().to_owned();
         if !is_youtube_url(&url) {
-            self.status = "Enter a valid YouTube video URL".to_owned();
+            self.status = "Enter a valid YouTube video or playlist URL".to_owned();
             return;
         }
         if self.environment_checking {
@@ -396,27 +404,8 @@ impl PlayerApp {
             return;
         }
 
-        let autoplay = self.tracks.is_empty();
-        let playback_active = self.playing || self.paused;
-        let index = self.tracks.len();
-        let track_id = self.next_track_id;
-        self.next_track_id = self.next_track_id.wrapping_add(1);
-        self.tracks.push(Track {
-            id: track_id,
-            url: url.clone(),
-            title: "Loading track...".to_owned(),
-            author: "YouTube".to_owned(),
-            thumbnail: None,
-            thumbnail_url: None,
-        });
         self.input.clear();
-        if !playback_active || self.selected.is_none() {
-            self.selected = Some(index);
-        }
-        self.status = "Fetching track details...".to_owned();
-        if autoplay {
-            self.play_index(index);
-        }
+        self.status = "Resolving YouTube video or playlist...".to_owned();
 
         let tx = self.messages_tx.clone();
         thread::spawn(move || {
@@ -425,42 +414,30 @@ impl PlayerApp {
                 let _ = tx.send(AppMessage::Error(error));
                 return;
             }
-            command.args(["--dump-single-json", "--no-warnings", "--no-playlist", &url]);
+            command.args([
+                "--dump-single-json",
+                "--no-warnings",
+                "--flat-playlist",
+                "--yes-playlist",
+                &url,
+            ]);
             hide_console(&mut command);
             let result = command.output();
             match result {
                 Ok(output) if output.status.success() => {
                     let parsed = serde_json::from_slice::<Value>(&output.stdout);
                     match parsed {
-                        Ok(data) => {
-                            let title = data["title"]
-                                .as_str()
-                                .filter(|value| !value.is_empty())
-                                .unwrap_or("Unknown title")
-                                .to_owned();
-                            let author = data["artist"]
-                                .as_str()
-                                .or_else(|| data["uploader"].as_str())
-                                .or_else(|| data["channel"].as_str())
-                                .unwrap_or("Unknown artist")
-                                .to_owned();
-                            let thumbnail_url = data["thumbnail"].as_str();
-                            let (image, image_error) = match thumbnail_url {
-                                Some(url) => match fetch_image(url) {
-                                    Ok(image) => (Some(image), None),
-                                    Err(error) => (None, Some(error)),
-                                },
-                                None => (None, Some("No thumbnail URL was provided".to_owned())),
-                            };
-                            let _ = tx.send(AppMessage::Metadata {
-                                track_id,
-                                title,
-                                author,
-                                thumbnail_url: thumbnail_url.map(str::to_owned),
-                                image,
-                                image_error,
-                            });
-                        }
+                        Ok(data) => match parse_ytdlp_tracks(&data, &url) {
+                            Ok((tracks, is_playlist)) => {
+                                let _ = tx.send(AppMessage::TracksResolved {
+                                    tracks,
+                                    is_playlist,
+                                });
+                            }
+                            Err(error) => {
+                                let _ = tx.send(AppMessage::Error(error));
+                            }
+                        },
                         Err(error) => {
                             let _ = tx.send(AppMessage::Error(format!(
                                 "Could not read yt-dlp metadata: {error}"
@@ -699,19 +676,67 @@ impl PlayerApp {
                         .map(|warning| format!("{status}; {warning}"))
                         .unwrap_or(status);
                 }
-                AppMessage::Metadata {
+                AppMessage::TracksResolved {
+                    tracks,
+                    is_playlist,
+                } => {
+                    if tracks.is_empty() {
+                        self.status = "No playable videos found in the link".to_owned();
+                        continue;
+                    }
+                    let should_autoplay = self.tracks.is_empty() && !self.playing && !self.paused;
+                    let first_index = self.tracks.len();
+                    let mut cover_tasks = Vec::new();
+                    for resolved in tracks {
+                        let track_id = self.next_track_id;
+                        self.next_track_id = self.next_track_id.wrapping_add(1);
+                        if let Some(url) = resolved.thumbnail_url.clone() {
+                            cover_tasks.push((track_id, url));
+                        }
+                        self.tracks.push(Track {
+                            id: track_id,
+                            url: resolved.url,
+                            title: resolved.title,
+                            author: resolved.author,
+                            thumbnail: None,
+                            thumbnail_url: resolved.thumbnail_url,
+                        });
+                    }
+                    if !cover_tasks.is_empty() {
+                        let tx = self.messages_tx.clone();
+                        thread::spawn(move || {
+                            for (track_id, url) in cover_tasks {
+                                let (image, error) = match fetch_image(&url) {
+                                    Ok(image) => (Some(image), None),
+                                    Err(error) => (None, Some(error)),
+                                };
+                                let _ = tx.send(AppMessage::CoverLoaded {
+                                    track_id,
+                                    image,
+                                    error,
+                                });
+                            }
+                        });
+                    }
+                    if should_autoplay {
+                        self.selected = Some(first_index);
+                        self.play_index(first_index);
+                    } else if (!self.playing && !self.paused) || self.selected.is_none() {
+                        self.selected = Some(first_index);
+                    }
+                    let count = self.tracks.len() - first_index;
+                    self.status = if is_playlist {
+                        format!("Added {count} videos from playlist")
+                    } else {
+                        format!("Added {}", self.tracks[first_index].title)
+                    };
+                }
+                AppMessage::CoverLoaded {
                     track_id,
-                    title,
-                    author,
-                    thumbnail_url,
                     image,
-                    image_error,
+                    error,
                 } => {
                     if let Some(track) = self.tracks.iter_mut().find(|track| track.id == track_id) {
-                        track.title = title;
-                        track.author = author;
-                        track.thumbnail_url = thumbnail_url;
-                        let mut cover_error = image_error;
                         if let Some(image) = image {
                             match image::load_from_memory(&image) {
                                 Ok(decoded) => {
@@ -727,16 +752,14 @@ impl PlayerApp {
                                         egui::TextureOptions::LINEAR,
                                     ));
                                 }
-                                Err(error) => {
-                                    cover_error =
-                                        Some(format!("Could not decode cover image: {error}"));
+                                Err(decode_error) => {
+                                    self.status = format!(
+                                        "Track added; cover unavailable: could not decode image: {decode_error}"
+                                    );
                                 }
                             }
-                        }
-                        if let Some(error) = cover_error {
+                        } else if let Some(error) = error {
                             self.status = format!("Track added; cover unavailable: {error}");
-                        } else {
-                            self.status = format!("Added {}", track.title);
                         }
                     }
                 }
@@ -2225,6 +2248,129 @@ fn hide_console(command: &mut Command) {
     let _ = command;
 }
 
+fn parse_ytdlp_tracks(data: &Value, input_url: &str) -> Result<(Vec<YtDlpTrack>, bool), String> {
+    let entries = data["entries"].as_array();
+    let is_playlist = entries.is_some() || data["_type"].as_str() == Some("playlist");
+    let mut tracks = Vec::new();
+
+    if let Some(entries) = entries {
+        let playlist_author = data["uploader"]
+            .as_str()
+            .or_else(|| data["channel"].as_str())
+            .unwrap_or("Unknown artist");
+        for entry in entries {
+            if entry.is_null() {
+                continue;
+            }
+            let video_url = entry["webpage_url"]
+                .as_str()
+                .or_else(|| entry["original_url"].as_str())
+                .or_else(|| entry["url"].as_str())
+                .and_then(normalize_youtube_video_url)
+                .or_else(|| {
+                    entry["id"]
+                        .as_str()
+                        .and_then(|id| normalize_youtube_video_url(id))
+                });
+            let Some(video_url) = video_url else {
+                continue;
+            };
+            let title = entry["title"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .unwrap_or("Unknown title")
+                .to_owned();
+            let author = entry["artist"]
+                .as_str()
+                .or_else(|| entry["uploader"].as_str())
+                .or_else(|| entry["channel"].as_str())
+                .unwrap_or(playlist_author)
+                .to_owned();
+            tracks.push(YtDlpTrack {
+                url: video_url,
+                title,
+                author,
+                thumbnail_url: ytdlp_thumbnail_url(entry),
+            });
+        }
+    } else {
+        let title = data["title"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Unknown title")
+            .to_owned();
+        let author = data["artist"]
+            .as_str()
+            .or_else(|| data["uploader"].as_str())
+            .or_else(|| data["channel"].as_str())
+            .unwrap_or("Unknown artist")
+            .to_owned();
+        tracks.push(YtDlpTrack {
+            url: input_url.to_owned(),
+            title,
+            author,
+            thumbnail_url: data["thumbnail"].as_str().map(str::to_owned),
+        });
+    }
+
+    if tracks.is_empty() {
+        return Err("The link did not contain any playable YouTube videos".to_owned());
+    }
+    Ok((tracks, is_playlist))
+}
+
+fn normalize_youtube_video_url(value: &str) -> Option<String> {
+    if let Ok(url) = Url::parse(value) {
+        return is_youtube_url(value).then(|| url.to_string());
+    }
+    if value.is_empty() || value.contains('/') || value.contains('?') || value.contains('&') {
+        return None;
+    }
+    let mut url = Url::parse("https://www.youtube.com/watch").ok()?;
+    url.query_pairs_mut().append_pair("v", value);
+    Some(url.to_string())
+}
+
+fn ytdlp_thumbnail_url(entry: &Value) -> Option<String> {
+    entry["thumbnail"]
+        .as_str()
+        .or_else(|| {
+            entry["thumbnails"]
+                .as_array()?
+                .iter()
+                .rev()
+                .find_map(|thumbnail| thumbnail["url"].as_str())
+        })
+        .map(str::to_owned)
+        .or_else(|| {
+            let id = entry["id"]
+                .as_str()
+                .or_else(|| entry["webpage_url"].as_str())
+                .or_else(|| entry["url"].as_str())
+                .and_then(youtube_video_id)?;
+            Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
+        })
+}
+
+fn youtube_video_id(value: &str) -> Option<String> {
+    let id = if let Ok(url) = Url::parse(value) {
+        match url.host_str()? {
+            "youtu.be" | "www.youtu.be" => url.path_segments()?.next()?.to_owned(),
+            "youtube.com" | "www.youtube.com" | "music.youtube.com" | "m.youtube.com" => url
+                .query_pairs()
+                .find_map(|(key, value)| (key == "v").then(|| value.into_owned()))?,
+            _ => return None,
+        }
+    } else {
+        value.to_owned()
+    };
+    (id.len() == 11
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'))
+    .then_some(id)
+}
+
 fn is_youtube_url(input: &str) -> bool {
     let Ok(url) = Url::parse(input) else {
         return false;
@@ -3189,11 +3335,12 @@ fn format_playback_time(seconds: f64) -> String {
 mod tests {
     use super::{
         bundled_tool_candidates, executable_name, format_playback_time, install_japanese_font,
-        is_youtube_url, next_index_after_end, overlay_opacity_alpha, parse_audio_stream,
-        parse_content_range, parse_user_settings, selected_after_move, OverlayPosition,
-        PlaybackMode,
+        is_youtube_url, next_index_after_end, normalize_youtube_video_url, overlay_opacity_alpha,
+        parse_audio_stream, parse_content_range, parse_user_settings, parse_ytdlp_tracks,
+        selected_after_move, ytdlp_thumbnail_url, OverlayPosition, PlaybackMode,
     };
     use crate::egui::{self, Context, FontFamily, FontId, Vec2};
+    use serde_json::json;
 
     #[test]
     fn accepts_youtube_watch_and_short_links() {
@@ -3214,6 +3361,91 @@ mod tests {
         ));
         assert!(!is_youtube_url("not a url"));
         assert!(!is_youtube_url("file:///C:/Users/music.mp3"));
+    }
+
+    #[test]
+    fn parses_youtube_playlist_entries_into_playable_video_urls() {
+        let data = json!({
+            "_type": "playlist",
+            "uploader": "Playlist Artist",
+            "entries": [
+                {
+                    "_type": "url",
+                    "id": "abc123",
+                    "title": "First song",
+                    "thumbnail": "https://i.ytimg.com/vi/abc123/default.jpg"
+                },
+                {
+                    "webpage_url": "https://www.youtube.com/watch?v=def456",
+                    "title": "Second song",
+                    "uploader": "Second Artist"
+                }
+            ]
+        });
+        let (tracks, is_playlist) =
+            parse_ytdlp_tracks(&data, "https://www.youtube.com/playlist?list=PL123")
+                .expect("playlist entries should be parsed");
+
+        assert!(is_playlist);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].url, "https://www.youtube.com/watch?v=abc123");
+        assert_eq!(tracks[0].author, "Playlist Artist");
+        assert_eq!(tracks[1].url, "https://www.youtube.com/watch?v=def456");
+        assert_eq!(tracks[1].author, "Second Artist");
+    }
+
+    #[test]
+    fn parses_a_single_video_without_changing_its_input_url() {
+        let data = json!({
+            "title": "Single song",
+            "artist": "Single Artist",
+            "thumbnail": "https://i.ytimg.com/vi/abc123/default.jpg"
+        });
+        let input_url = "https://www.youtube.com/watch?v=abc123";
+        let (tracks, is_playlist) =
+            parse_ytdlp_tracks(&data, input_url).expect("video metadata should be parsed");
+
+        assert!(!is_playlist);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].url, input_url);
+        assert_eq!(tracks[0].title, "Single song");
+        assert_eq!(tracks[0].author, "Single Artist");
+    }
+
+    #[test]
+    fn rejects_non_youtube_playlist_entry_urls() {
+        assert_eq!(
+            normalize_youtube_video_url("https://example.com/video"),
+            None
+        );
+        assert_eq!(normalize_youtube_video_url(""), None);
+    }
+
+    #[test]
+    fn builds_thumbnail_urls_when_flat_playlist_entries_omit_them() {
+        let entry = json!({
+            "id": "abcdefghijk",
+            "title": "Track without thumbnail metadata"
+        });
+        assert_eq!(
+            ytdlp_thumbnail_url(&entry).as_deref(),
+            Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg")
+        );
+    }
+
+    #[test]
+    fn uses_thumbnail_list_when_flat_playlist_has_no_primary_thumbnail() {
+        let entry = json!({
+            "id": "abcdefghijk",
+            "thumbnails": [
+                {"url": "https://i.ytimg.com/vi/abcdefghijk/default.jpg"},
+                {"url": "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"}
+            ]
+        });
+        assert_eq!(
+            ytdlp_thumbnail_url(&entry).as_deref(),
+            Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg")
+        );
     }
 
     #[test]
