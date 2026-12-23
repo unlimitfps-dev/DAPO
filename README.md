@@ -2,6 +2,19 @@
 
 Windows 桌面 YouTube 音樂播放器，以 Rust、egui、Symphonia、rodio 與 yt-dlp 製作。
 
+## 如何安裝
+
+外部依賴庫 (需額外自行下載)
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+
+程式結構：
+```text
+/
+├── dapo.exe
+├── lib/
+    └── yt-dlp.exe
+```
+
 ## 需求
 
 - Rust 工具鏈（`cargo`）
