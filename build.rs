@@ -1,3 +1,8 @@
+
+// Copyright (c) 2026 Your Name / Organization.
+// Licensed under the Custom Source-Available Software License, Version 1.0.
+// See the LICENSE file in the project root for full terms.
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
 
