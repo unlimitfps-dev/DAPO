@@ -11,7 +11,7 @@ Windows 桌面 YouTube 音樂播放器，以 Rust、egui、Symphonia、rodio 與
 ```text
 /
 ├── dapo.exe
-├── lib/
+└── lib/
     └── yt-dlp.exe
 ```
 
