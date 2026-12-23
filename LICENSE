@@ -1,0 +1,196 @@
+CUSTOM SOURCE-AVAILABLE SOFTWARE LICENSE
+Version 1.0
+
+Copyright (c) 2026 UnlimitFPS
+All rights reserved, except for the limited permissions expressly granted below.
+
+IMPORTANT
+This is a custom, source-available license. It is not an OSI-approved Open Source
+License. The Software is not licensed for unrestricted commercial use or public
+redistribution. Replace the bracketed placeholders before publishing this file.
+
+1. DEFINITIONS
+
+"Author" means UnlimitFPS, the copyright holder identified above.
+
+"Software" means the source code, object code, documentation, and other materials
+that the Author makes available under this License.
+
+"Modified Version" means the Software or any portion of it that has been changed,
+adapted, translated, or otherwise modified.
+
+"Private Channel" means a communication or file-sharing method whose access is
+restricted to specifically selected recipients and which does not provide
+unrestricted public access. A publicly accessible repository, website, forum,
+package registry, public file host, or publicly accessible download link is not a
+Private Channel.
+
+"Non-Commercial Permitted Purpose" means use solely for an individual's personal
+activities, learning, research, or genuinely non-profit educational activities.
+It does not include use by or for a business or for-profit organization, use in
+providing a paid or revenue-generating service, advertising-supported use,
+commercial product development, or any activity primarily intended for
+commercial advantage or monetary compensation.
+
+"Commercial Permission" means the Author's prior written authorization for a
+specified commercial use. Email from the Author may constitute written
+authorization. Any fee, conditions, duration, territory, and permitted activities
+are determined by the Author and must be stated or agreed in writing.
+
+2. LIMITED LICENSE GRANT
+
+Subject to continuous compliance with this License, the Author grants you a
+personal, non-exclusive, non-transferable, non-sublicensable, revocable license
+to use and reproduce the Software solely for a Non-Commercial Permitted Purpose,
+and only as expressly permitted in this License.
+
+This License does not transfer ownership of the Software or any copyright or
+other intellectual property right to you.
+
+3. PERMITTED PRIVATE USE, MODIFICATION, AND SHARING
+
+You may:
+(a) download, install, run, and use the Software for a Non-Commercial Permitted
+    Purpose;
+(b) modify the Software for your own private use;
+(c) share an unmodified copy or a Modified Version with any person, provided
+    that the sharing occurs only through a Private Channel, is not publicly
+    announced or made available, and each recipient is given a copy of this
+    License and is informed that their use is subject to it; and
+(d) retain private copies and backups.
+
+You must not publish, publicly post, publicly mirror, publicly distribute, or
+otherwise make the Software or any Modified Version available to the public.
+This prohibition includes publishing source code or binaries in a public
+repository, posting public download links, or uploading the Software to a
+public package registry or file host.
+
+Private sharing does not grant the recipient any rights beyond those expressly
+provided by this License. You are responsible for informing recipients of the
+License terms.
+
+4. CLOSED-SOURCE INTEGRATION
+
+You may incorporate or integrate the Software into a closed-source application
+only for a Non-Commercial Permitted Purpose and only for private or internal
+use. The resulting application must not be publicly released, publicly offered,
+or distributed to external users.
+
+For clarity, this permission does not authorize:
+(a) public release or distribution of an application that contains, incorporates,
+    or depends on the Software;
+(b) use by or for a business or for-profit organization, including internal
+    business operations; or
+(c) commercial exploitation of the integrated application or service.
+
+Any commercial use, commercial integration, external distribution, or public
+release requires the Author's prior written Commercial Permission. The scope of
+that permission is limited to what the Author expressly authorizes in writing.
+
+5. ACTIVITIES REQUIRING PRIOR WRITTEN PERMISSION
+
+Unless expressly authorized in writing by the Author, you must not:
+(a) use the Software for any purpose outside a Non-Commercial Permitted Purpose;
+(b) publicly publish or distribute the Software or any Modified Version;
+(c) publicly release or distribute an application that incorporates the Software;
+(d) sell, license, rent, lease, or otherwise commercially exploit the Software,
+    a Modified Version, or an integrated application; or
+(e) grant any third party rights broader than the rights granted to you under
+    this License.
+
+The Author may grant or refuse permission in the Author's sole discretion.
+Commercial Permission may be free of charge or subject to a fee, as determined
+by the Author. No permission is granted by silence, failure to respond, or the
+mere availability of the Software.
+
+6. COPYRIGHT AND ATTRIBUTION
+
+The Software and all copyrights in it remain with the Author and/or the
+respective third-party rights holders. You must retain all existing copyright,
+authorship, license, and attribution notices in every copy of the Software or
+Modified Version that you share.
+
+You must not remove or misrepresent the Author's copyright notice or claim
+ownership of the original Software.
+
+7. CONTRIBUTIONS
+
+Anyone may submit a contribution, including through a Pull Request. Submission
+does not guarantee acceptance. The Author may accept, reject, modify, or decline
+to merge any contribution at the Author's discretion.
+
+A contributor retains copyright in their original contribution. By submitting a
+contribution, the contributor represents that they have the right to submit it
+and grants the Author a non-exclusive, worldwide, royalty-free license to use,
+reproduce, modify, adapt, prepare derivative works from, and incorporate the
+contribution into the Software, and to make and distribute the contribution as
+part of the Software under this License.
+
+This contribution grant does not, by itself, transfer copyright ownership to
+the Author or authorize the Author to grant third parties commercial rights in
+the contribution. Any broader or separate commercial licensing of a contribution
+requires the contributor's separate written permission, unless the contributor
+has agreed otherwise in writing.
+
+A contribution is not accepted merely because a Pull Request has been opened.
+The contribution is accepted when the Author expressly merges it or otherwise
+confirms acceptance.
+
+8. TERMINATION AND RESTORATION
+
+Your rights under this License terminate automatically if you breach any term
+of this License. Upon termination, you must immediately stop all use of the
+Software and, to the extent reasonably possible, delete copies in your
+possession or control, except where retention is required by law.
+
+Correcting a breach does not automatically reinstate your rights. Your rights
+may be restored only if the Author gives you express written consent to
+reinstatement. The Author may impose conditions on reinstatement.
+
+Termination does not affect any rights or remedies that accrued before
+termination, or terms that by their nature are intended to survive termination.
+
+9. DISCLAIMER OF WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT,
+ACCURACY, OR THAT THE SOFTWARE WILL BE ERROR-FREE OR UNINTERRUPTED.
+
+YOU ASSUME THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE SOFTWARE.
+
+10. LIMITATION OF LIABILITY
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE AUTHOR SHALL NOT BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY,
+OR OTHER DAMAGES, OR FOR ANY LOSS OF DATA, PROFITS, REVENUE, BUSINESS, OR
+GOODWILL, ARISING OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THIS LICENSE,
+REGARDLESS OF THE THEORY OF LIABILITY, EVEN IF THE AUTHOR HAS BEEN ADVISED OF
+THE POSSIBILITY OF SUCH DAMAGES.
+
+Nothing in this License excludes or limits liability to the extent that such
+exclusion or limitation is prohibited by applicable law.
+
+11. THIRD-PARTY MATERIALS
+
+The Software may include or depend on third-party software or materials that
+are subject to separate licenses. Those materials remain subject to their own
+license terms. This License does not override or replace any third-party license.
+
+12. GENERAL
+
+If any provision of this License is held unenforceable, it shall be modified
+only to the minimum extent necessary to make it enforceable, and the remaining
+provisions shall remain in effect.
+
+No failure or delay by the Author in enforcing a provision is a waiver of that
+provision.
+
+This License is the entire agreement concerning the permissions it grants for
+the Software, unless the Author and you enter into a separate written agreement.
+
+No governing law or jurisdiction is specified by this template. The Author
+should obtain legal advice and complete any applicable governing-law and
+jurisdiction provisions before relying on this License.
+
+END OF LICENSE
