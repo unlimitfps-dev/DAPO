@@ -1387,8 +1387,8 @@ impl eframe::App for PlayerApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add_sized(
-                                    [88.0, 34.0],
-                                    egui::Button::new(RichText::new("Settings").color(TEXT))
+                                    [104.0, 34.0],
+                                    egui::Button::new(RichText::new("⚙  Settings").color(TEXT))
                                         .fill(PANEL)
                                         .corner_radius(10),
                                 )
