@@ -252,6 +252,7 @@ enum AppMessage {
         ytdlp_available: bool,
     },
     TracksResolved {
+        queue_revision: u64,
         tracks: Vec<YtDlpTrack>,
         is_playlist: bool,
     },
@@ -289,6 +290,7 @@ enum AppMessage {
 struct PlayerApp {
     tracks: Vec<Track>,
     next_track_id: u64,
+    queue_revision: u64,
     selected: Option<usize>,
     input: String,
     settings_open: bool,
@@ -348,6 +350,7 @@ impl PlayerApp {
         Self {
             tracks: Vec::new(),
             next_track_id: 0,
+            queue_revision: 0,
             selected: None,
             input: String::new(),
             settings_open: false,
@@ -407,6 +410,7 @@ impl PlayerApp {
         self.input.clear();
         self.status = "Resolving YouTube video or playlist...".to_owned();
 
+        let queue_revision = self.queue_revision;
         let tx = self.messages_tx.clone();
         thread::spawn(move || {
             let mut command = Command::new(tool_executable("yt-dlp"));
@@ -430,6 +434,7 @@ impl PlayerApp {
                         Ok(data) => match parse_ytdlp_tracks(&data, &url) {
                             Ok((tracks, is_playlist)) => {
                                 let _ = tx.send(AppMessage::TracksResolved {
+                                    queue_revision,
                                     tracks,
                                     is_playlist,
                                 });
@@ -536,6 +541,24 @@ impl PlayerApp {
         self.playing = false;
         self.paused = false;
         self.status = "Playback stopped".to_owned();
+    }
+
+    fn clear_queue(&mut self) {
+        self.queue_revision = self.queue_revision.wrapping_add(1);
+        self.tracks.clear();
+        self.selected = None;
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.eof_check_pending = false;
+        self.playback_position = 0.0;
+        self.playback_duration = None;
+        self.seeking = false;
+        self.seek_pending = false;
+        self.playing = false;
+        self.paused = false;
+        self.status = match self.backend_tx.send(BackendCommand::Stop) {
+            Ok(()) => "Queue cleared".to_owned(),
+            Err(error) => format!("Queue cleared, but could not stop playback: {error}"),
+        };
     }
 
     fn next_track(&mut self) {
@@ -677,9 +700,13 @@ impl PlayerApp {
                         .unwrap_or(status);
                 }
                 AppMessage::TracksResolved {
+                    queue_revision,
                     tracks,
                     is_playlist,
                 } => {
+                    if queue_revision != self.queue_revision {
+                        continue;
+                    }
                     if tracks.is_empty() {
                         self.status = "No playable videos found in the link".to_owned();
                         continue;
@@ -983,6 +1010,71 @@ impl PlayerApp {
                 Err(error) => eprintln!("Could not update Windows media playback status: {error}"),
             }
         }
+    }
+
+    fn draw_clear_queue_button(ui: &mut egui::Ui) -> bool {
+        let (clear, response) = ui.allocate_exact_size(Vec2::new(76.0, 28.0), egui::Sense::click());
+        let response = response.on_hover_text("Clear entire queue");
+        let color = if response.hovered() {
+            Color32::from_rgb(235, 125, 145)
+        } else {
+            MUTED
+        };
+        let icon_x = clear.left() + 16.0;
+        let icon_y = clear.center().y;
+        let painter = ui.painter();
+        painter.line_segment(
+            [
+                egui::pos2(icon_x - 6.0, icon_y - 5.0),
+                egui::pos2(icon_x + 6.0, icon_y - 5.0),
+            ],
+            egui::Stroke::new(1.6_f32, color),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(icon_x - 3.0, icon_y - 8.0),
+                egui::pos2(icon_x + 3.0, icon_y - 8.0),
+            ],
+            egui::Stroke::new(1.6_f32, color),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(icon_x - 4.5, icon_y - 3.0),
+                egui::pos2(icon_x - 3.5, icon_y + 6.0),
+            ],
+            egui::Stroke::new(1.6_f32, color),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(icon_x + 4.5, icon_y - 3.0),
+                egui::pos2(icon_x + 3.5, icon_y + 6.0),
+            ],
+            egui::Stroke::new(1.6_f32, color),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(icon_x - 3.5, icon_y + 6.0),
+                egui::pos2(icon_x + 3.5, icon_y + 6.0),
+            ],
+            egui::Stroke::new(1.6_f32, color),
+        );
+        for offset in [-1.5, 1.5] {
+            painter.line_segment(
+                [
+                    egui::pos2(icon_x + offset, icon_y - 2.0),
+                    egui::pos2(icon_x + offset, icon_y + 4.0),
+                ],
+                egui::Stroke::new(1.2_f32, color),
+            );
+        }
+        painter.text(
+            egui::pos2(clear.left() + 49.0, clear.center().y),
+            egui::Align2::CENTER_CENTER,
+            "Clear",
+            egui::FontId::proportional(11.0),
+            color,
+        );
+        response.clicked()
     }
 
     fn draw_cover(ui: &mut egui::Ui, track: Option<&Track>, size: f32) {
@@ -1358,6 +1450,11 @@ impl eframe::App for PlayerApp {
                                 .size(11.0)
                                 .color(MUTED),
                         );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if Self::draw_clear_queue_button(ui) {
+                                self.clear_queue();
+                            }
+                        });
                     });
                     ui.add_space(10.0);
 
