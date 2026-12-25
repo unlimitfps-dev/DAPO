@@ -185,6 +185,7 @@ impl PlaybackMode {
 struct UserSettings {
     playback_mode: PlaybackMode,
     volume: f64,
+    overlay_enabled: bool,
     overlay_position: OverlayPosition,
     overlay_opacity: f32,
 }
@@ -194,6 +195,7 @@ impl Default for UserSettings {
         Self {
             playback_mode: PlaybackMode::Normal,
             volume: 0.8,
+            overlay_enabled: true,
             overlay_position: OverlayPosition::TopLeft,
             overlay_opacity: 0.7,
         }
@@ -294,6 +296,7 @@ struct PlayerApp {
     selected: Option<usize>,
     input: String,
     settings_open: bool,
+    overlay_enabled: bool,
     overlay_position: OverlayPosition,
     overlay_opacity: f32,
     playback_mode: PlaybackMode,
@@ -354,6 +357,7 @@ impl PlayerApp {
             selected: None,
             input: String::new(),
             settings_open: false,
+            overlay_enabled: settings.overlay_enabled,
             overlay_position: settings.overlay_position,
             overlay_opacity: settings.overlay_opacity,
             playback_mode: settings.playback_mode,
@@ -468,6 +472,7 @@ impl PlayerApp {
         let settings = UserSettings {
             playback_mode: self.playback_mode,
             volume: self.volume,
+            overlay_enabled: self.overlay_enabled,
             overlay_position: self.overlay_position,
             overlay_opacity: self.overlay_opacity,
         };
@@ -1116,6 +1121,27 @@ impl PlayerApp {
             .inner_margin(20)
             .show(ui, |ui| {
                 ui.label(
+                    RichText::new("Now Playing Overlay")
+                        .size(12.0)
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Show or hide the floating playback overlay")
+                        .size(11.0)
+                        .color(MUTED),
+                );
+                ui.add_space(8.0);
+                let overlay_enabled = ui.checkbox(&mut self.overlay_enabled, "Show overlay");
+                if overlay_enabled.changed() {
+                    self.settings_dirty = true;
+                    self.persist_settings();
+                }
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(12.0);
+                ui.label(
                     RichText::new("Overlay Position")
                         .size(12.0)
                         .strong()
@@ -1219,6 +1245,11 @@ impl PlayerApp {
     }
 
     fn draw_overlay(&self, context: &egui::Context) {
+        let viewport = egui::ViewportId::from_hash_of("dapo-now-playing-overlay");
+        if !self.overlay_enabled {
+            context.send_viewport_cmd_to(viewport, egui::ViewportCommand::Close);
+            return;
+        }
         if self.focused || self.selected.is_none() {
             return;
         }
@@ -1234,7 +1265,6 @@ impl PlayerApp {
             .unwrap_or_else(|| context.screen_rect().size());
         let initial_position =
             overlay_position.screen_position(monitor_size, Vec2::new(360.0, 102.0), 24.0);
-        let viewport = egui::ViewportId::from_hash_of("dapo-now-playing-overlay");
         let builder = egui::ViewportBuilder::default()
             .with_title("Now playing")
             .with_inner_size([360.0, 102.0])
@@ -1795,6 +1825,7 @@ impl Drop for PlayerApp {
             let settings = UserSettings {
                 playback_mode: self.playback_mode,
                 volume: self.volume,
+                overlay_enabled: self.overlay_enabled,
                 overlay_position: self.overlay_position,
                 overlay_opacity: self.overlay_opacity,
             };
@@ -2223,6 +2254,11 @@ fn parse_user_settings(contents: &str) -> Result<UserSettings, String> {
                     .ok_or_else(|| format!("Invalid volume in settings.ini: {value}"))?;
                 settings.volume = volume;
             }
+            "overlay_enabled" => {
+                settings.overlay_enabled = value
+                    .parse::<bool>()
+                    .map_err(|_| format!("Invalid overlay_enabled in settings.ini: {value}"))?;
+            }
             "overlay_position" => {
                 settings.overlay_position = OverlayPosition::from_config(value)
                     .ok_or_else(|| format!("Invalid overlay_position in settings.ini: {value}"))?;
@@ -2249,9 +2285,10 @@ fn save_user_settings(settings: UserSettings) -> Result<(), String> {
     fs::create_dir_all(directory)
         .map_err(|error| format!("Could not create settings directory: {error}"))?;
     let contents = format!(
-        "playback_mode={}\nvolume={}\noverlay_position={}\noverlay_opacity={}\n",
+        "playback_mode={}\nvolume={}\noverlay_enabled={}\noverlay_position={}\noverlay_opacity={}\n",
         settings.playback_mode.config_key(),
         settings.volume,
+        settings.overlay_enabled,
         settings.overlay_position.config_key(),
         settings.overlay_opacity,
     );
@@ -3614,18 +3651,26 @@ mod tests {
     #[test]
     fn parses_persisted_user_settings() {
         let settings = parse_user_settings(
-            "playback_mode=random\nvolume=0.45\noverlay_position=bottom_right\noverlay_opacity=0.9\n",
+            "playback_mode=random\nvolume=0.45\noverlay_enabled=false\noverlay_position=bottom_right\noverlay_opacity=0.9\n",
         )
         .expect("valid settings should parse");
         assert_eq!(settings.playback_mode, PlaybackMode::Random);
         assert_eq!(settings.volume, 0.45);
+        assert!(!settings.overlay_enabled);
         assert_eq!(settings.overlay_position, OverlayPosition::BottomRight);
         assert_eq!(settings.overlay_opacity, 0.9);
     }
 
     #[test]
+    fn missing_overlay_enabled_setting_defaults_to_enabled() {
+        let settings = parse_user_settings("volume=0.5").expect("legacy settings should parse");
+        assert!(settings.overlay_enabled);
+    }
+
+    #[test]
     fn rejects_invalid_persisted_settings() {
         assert!(parse_user_settings("volume=1.5").is_err());
+        assert!(parse_user_settings("overlay_enabled=yes").is_err());
         assert!(parse_user_settings("playback_mode=unknown").is_err());
         assert!(parse_user_settings("invalid line").is_err());
     }
