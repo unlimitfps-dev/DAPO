@@ -253,6 +253,10 @@ enum AppMessage {
         audio_available: bool,
         ytdlp_available: bool,
     },
+    YtDlpUpdateFinished {
+        result: Result<YtDlpUpdateOutcome, String>,
+        ytdlp_available: bool,
+    },
     TracksResolved {
         queue_revision: u64,
         tracks: Vec<YtDlpTrack>,
@@ -289,6 +293,17 @@ enum AppMessage {
     },
 }
 
+#[derive(Clone, Copy)]
+enum YtDlpUpdateOutcome {
+    UpToDate,
+    Updated,
+}
+
+enum LibraryUpdateDialog {
+    Updating,
+    Message { title: String, body: String },
+}
+
 struct PlayerApp {
     tracks: Vec<Track>,
     next_track_id: u64,
@@ -318,6 +333,8 @@ struct PlayerApp {
     environment_checking: bool,
     audio_available: bool,
     ytdlp_available: bool,
+    ytdlp_rechecked: bool,
+    library_update_dialog: Option<LibraryUpdateDialog>,
     backend_tx: Sender<BackendCommand>,
     worker_handle: Option<thread::JoinHandle<()>>,
     messages_tx: Sender<AppMessage>,
@@ -381,6 +398,8 @@ impl PlayerApp {
             environment_checking: true,
             audio_available: false,
             ytdlp_available: false,
+            ytdlp_rechecked: false,
+            library_update_dialog: None,
             backend_tx,
             worker_handle: Some(worker_handle),
             messages_tx,
@@ -465,6 +484,23 @@ impl PlayerApp {
                     let _ = tx.send(AppMessage::Error(format!("Could not run yt-dlp: {error}")));
                 }
             }
+        });
+    }
+
+    fn update_ytdlp(&mut self) {
+        if self.library_update_dialog.is_some() {
+            return;
+        }
+        self.library_update_dialog = Some(LibraryUpdateDialog::Updating);
+
+        let tx = self.messages_tx.clone();
+        thread::spawn(move || {
+            let result = update_ytdlp_library();
+            let ytdlp_available = command_available("yt-dlp", "--version");
+            let _ = tx.send(AppMessage::YtDlpUpdateFinished {
+                result,
+                ytdlp_available,
+            });
         });
     }
 
@@ -690,7 +726,9 @@ impl PlayerApp {
                     ytdlp_available,
                 } => {
                     self.audio_available = audio_available;
-                    self.ytdlp_available = ytdlp_available;
+                    if !self.ytdlp_rechecked {
+                        self.ytdlp_available = ytdlp_available;
+                    }
                     self.environment_checking = false;
                     let status = match (audio_available, ytdlp_available) {
                         (true, true) => "Ready to play".to_owned(),
@@ -703,6 +741,33 @@ impl PlayerApp {
                         .as_ref()
                         .map(|warning| format!("{status}; {warning}"))
                         .unwrap_or(status);
+                }
+                AppMessage::YtDlpUpdateFinished {
+                    result,
+                    ytdlp_available,
+                } => {
+                    self.ytdlp_available = ytdlp_available;
+                    self.ytdlp_rechecked = true;
+                    let (title, body) = match result {
+                        Ok(YtDlpUpdateOutcome::UpToDate) => (
+                            "Library is up to date".to_owned(),
+                            "Library is at the latest version. Please check DAPO github for new update or report the issue.".to_owned(),
+                        ),
+                        Ok(YtDlpUpdateOutcome::Updated) => (
+                            "Update complete".to_owned(),
+                            "The yt-dlp library was updated successfully.".to_owned(),
+                        ),
+                        Err(error) => ("Update failed".to_owned(), error),
+                    };
+                    self.library_update_dialog = Some(LibraryUpdateDialog::Message { title, body });
+                    self.status = match (self.audio_available, self.ytdlp_available) {
+                        (true, true) => "Ready to play".to_owned(),
+                        (false, true) => "No audio output device was found".to_owned(),
+                        (true, false) => "yt-dlp is not available".to_owned(),
+                        (false, false) => {
+                            "No audio output device; yt-dlp is not available".to_owned()
+                        }
+                    };
                 }
                 AppMessage::TracksResolved {
                     queue_revision,
@@ -1470,6 +1535,26 @@ impl eframe::App for PlayerApp {
                                     self.add_track();
                                 }
                             });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Music not playing?").size(10.0).color(MUTED),
+                                );
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Update the library.")
+                                                .size(10.0)
+                                                .underline()
+                                                .color(ACCENT),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    self.update_ytdlp();
+                                }
+                            });
                         });
                     ui.add_space(22.0);
 
@@ -1813,9 +1898,54 @@ impl eframe::App for PlayerApp {
             });
 
         self.draw_overlay(context);
+        draw_library_update_dialog(self, context);
         #[cfg(windows)]
         self.sync_media_controls();
         context.request_repaint_after(Duration::from_millis(200));
+    }
+}
+
+fn draw_library_update_dialog(app: &mut PlayerApp, context: &egui::Context) {
+    let Some(dialog) = app.library_update_dialog.as_ref() else {
+        return;
+    };
+    let mut close = false;
+    egui::Modal::new(egui::Id::new("library_update_dialog"))
+        .frame(egui::Frame::popup(&context.style()).fill(PANEL))
+        .show(context, |ui| {
+            ui.set_min_width(340.0);
+            match dialog {
+                LibraryUpdateDialog::Updating => {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(18.0);
+                        ui.spinner();
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Updating yt-dlp library...").color(TEXT));
+                    });
+                }
+                LibraryUpdateDialog::Message { title, body } => {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(18.0);
+                        ui.label(RichText::new(title).strong().color(TEXT));
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(body).color(MUTED));
+                        ui.add_space(12.0);
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Confirm").color(BG))
+                                    .fill(ACCENT)
+                                    .corner_radius(8),
+                            )
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                }
+            }
+        });
+    if close {
+        app.library_update_dialog = None;
     }
 }
 
@@ -2309,6 +2439,203 @@ fn command_available(command: &str, version_arg: &str) -> bool {
         .status()
         .map(|status| status.success())
         .unwrap_or(false)
+}
+
+fn update_ytdlp_library() -> Result<YtDlpUpdateOutcome, String> {
+    const RELEASE_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
+    const MAX_YTDLP_BYTES: u64 = 100 * 1024 * 1024;
+
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("DAPO yt-dlp library updater")
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|error| format!("Could not create updater HTTP client: {error}"))?;
+    let release_response = client
+        .get(RELEASE_API)
+        .send()
+        .map_err(|error| format!("Could not check the latest yt-dlp release: {error}"))?
+        .error_for_status()
+        .map_err(|error| format!("GitHub release lookup failed: {error}"))?;
+    let mut release_body = Vec::new();
+    release_response
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut release_body)
+        .map_err(|error| format!("Could not read the latest yt-dlp release: {error}"))?;
+    if release_body.len() > 1024 * 1024 {
+        return Err("The GitHub release information exceeded the 1 MB limit".to_owned());
+    }
+    let release: Value = serde_json::from_slice(&release_body)
+        .map_err(|error| format!("Could not parse the latest yt-dlp release: {error}"))?;
+    let latest_version = release["tag_name"]
+        .as_str()
+        .ok_or_else(|| "GitHub did not provide a yt-dlp release version".to_owned())?;
+    if let Some(current_version) = installed_ytdlp_version()? {
+        if normalized_ytdlp_version(&current_version) == normalized_ytdlp_version(latest_version) {
+            return Ok(YtDlpUpdateOutcome::UpToDate);
+        }
+    }
+
+    let download_url = release["assets"]
+        .as_array()
+        .and_then(|assets| {
+            assets.iter().find_map(|asset| {
+                (asset["name"].as_str() == Some("yt-dlp.exe"))
+                    .then(|| asset["browser_download_url"].as_str())
+                    .flatten()
+            })
+        })
+        .ok_or_else(|| "The latest yt-dlp release does not contain yt-dlp.exe".to_owned())?;
+    let parsed_download_url = Url::parse(download_url)
+        .map_err(|error| format!("Invalid yt-dlp download URL: {error}"))?;
+    if parsed_download_url.scheme() != "https"
+        || parsed_download_url.host_str() != Some("github.com")
+    {
+        return Err("The yt-dlp download URL is not a trusted GitHub HTTPS URL".to_owned());
+    }
+
+    let destination = ytdlp_update_path()?;
+    let directory = destination
+        .parent()
+        .ok_or_else(|| "Could not locate the yt-dlp installation directory".to_owned())?;
+    fs::create_dir_all(directory)
+        .map_err(|error| format!("Could not create yt-dlp installation directory: {error}"))?;
+
+    let file_name = format!("yt-dlp-update-{}.exe", std::process::id());
+    let staged = directory.join(file_name);
+    let response = client
+        .get(parsed_download_url)
+        .send()
+        .map_err(|error| format!("Could not download the latest yt-dlp release: {error}"))?
+        .error_for_status()
+        .map_err(|error| format!("yt-dlp download failed: {error}"))?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_YTDLP_BYTES)
+    {
+        return Err("The yt-dlp download exceeded the 100 MB limit".to_owned());
+    }
+    let mut executable = Vec::new();
+    response
+        .take(MAX_YTDLP_BYTES + 1)
+        .read_to_end(&mut executable)
+        .map_err(|error| format!("Could not read the yt-dlp download: {error}"))?;
+    if executable.is_empty() || executable.len() as u64 > MAX_YTDLP_BYTES {
+        return Err("The yt-dlp download was empty or exceeded the 100 MB limit".to_owned());
+    }
+    fs::write(&staged, executable)
+        .map_err(|error| format!("Could not stage the yt-dlp update: {error}"))?;
+
+    let staged_version = match ytdlp_version_at(&staged) {
+        Ok(Some(version)) => version,
+        Ok(None) => {
+            let _ = fs::remove_file(&staged);
+            return Err("Could not run the downloaded yt-dlp executable".to_owned());
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&staged);
+            return Err(error);
+        }
+    };
+    if normalized_ytdlp_version(&staged_version) != normalized_ytdlp_version(latest_version) {
+        let _ = fs::remove_file(&staged);
+        return Err(format!(
+            "Downloaded yt-dlp version {staged_version} does not match GitHub release {latest_version}"
+        ));
+    }
+
+    replace_ytdlp_file(&staged, &destination)?;
+    match ytdlp_version_at(&destination) {
+        Ok(Some(version))
+            if normalized_ytdlp_version(&version) == normalized_ytdlp_version(latest_version) =>
+        {
+            Ok(YtDlpUpdateOutcome::Updated)
+        }
+        Ok(Some(version)) => Err(format!(
+            "Installed yt-dlp version {version} does not match GitHub release {latest_version}"
+        )),
+        Ok(None) => Err("Could not run the installed yt-dlp executable".to_owned()),
+        Err(error) => Err(format!(
+            "Could not verify the installed yt-dlp update: {error}"
+        )),
+    }
+}
+
+fn installed_ytdlp_version() -> Result<Option<String>, String> {
+    let executable = tool_executable("yt-dlp");
+    ytdlp_version_at(&executable)
+}
+
+fn ytdlp_version_at(executable: &std::path::Path) -> Result<Option<String>, String> {
+    let mut command = Command::new(executable);
+    configure_tool_path(&mut command)?;
+    command.arg("--version");
+    hide_console(&mut command);
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not start yt-dlp: {error}")),
+    };
+    if !output.status.success() {
+        return Err(format!(
+            "yt-dlp --version failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if version.is_empty() {
+        return Err("yt-dlp --version returned an empty version".to_owned());
+    }
+    Ok(Some(version))
+}
+
+fn normalized_ytdlp_version(version: &str) -> &str {
+    version.trim().strip_prefix('v').unwrap_or(version.trim())
+}
+
+fn ytdlp_update_path() -> Result<std::path::PathBuf, String> {
+    let roots = tool_search_roots();
+    for root in &roots {
+        if let Some(existing) = bundled_tool_candidates(root, "yt-dlp")
+            .into_iter()
+            .find(|path| path.is_file())
+        {
+            return Ok(existing);
+        }
+    }
+    roots
+        .first()
+        .map(|root| {
+            root.join("lib")
+                .join("yt-dlp")
+                .join(executable_name("yt-dlp"))
+        })
+        .ok_or_else(|| "Could not locate the DAPO application directory".to_owned())
+}
+
+fn replace_ytdlp_file(
+    staged: &std::path::Path,
+    destination: &std::path::Path,
+) -> Result<(), String> {
+    if !destination.exists() {
+        return fs::rename(staged, destination)
+            .map_err(|error| format!("Could not install yt-dlp: {error}"));
+    }
+
+    let backup = destination.with_file_name(format!("yt-dlp-backup-{}.exe", std::process::id()));
+    fs::rename(destination, &backup)
+        .map_err(|error| format!("Could not replace the existing yt-dlp executable: {error}"))?;
+    if let Err(error) = fs::rename(staged, destination) {
+        return match fs::rename(&backup, destination) {
+            Ok(()) => Err(format!("Could not install yt-dlp: {error}")),
+            Err(restore_error) => Err(format!(
+                "Could not install yt-dlp: {error}; restoring the previous version also failed: {restore_error}"
+            )),
+        };
+    }
+    fs::remove_file(&backup).map_err(|error| {
+        format!("yt-dlp was updated, but the previous version could not be removed: {error}")
+    })?;
+    Ok(())
 }
 
 fn executable_name(name: &str) -> String {
@@ -3469,12 +3796,19 @@ fn format_playback_time(seconds: f64) -> String {
 mod tests {
     use super::{
         bundled_tool_candidates, executable_name, format_playback_time, install_japanese_font,
-        is_youtube_url, next_index_after_end, normalize_youtube_video_url, overlay_opacity_alpha,
-        parse_audio_stream, parse_content_range, parse_user_settings, parse_ytdlp_tracks,
-        selected_after_move, ytdlp_thumbnail_url, OverlayPosition, PlaybackMode,
+        is_youtube_url, next_index_after_end, normalize_youtube_video_url,
+        normalized_ytdlp_version, overlay_opacity_alpha, parse_audio_stream, parse_content_range,
+        parse_user_settings, parse_ytdlp_tracks, selected_after_move, ytdlp_thumbnail_url,
+        OverlayPosition, PlaybackMode,
     };
     use crate::egui::{self, Context, FontFamily, FontId, Vec2};
     use serde_json::json;
+
+    #[test]
+    fn normalizes_yt_dlp_release_version_tags() {
+        assert_eq!(normalized_ytdlp_version("v2025.01.02"), "2025.01.02");
+        assert_eq!(normalized_ytdlp_version("2025.01.02\n"), "2025.01.02");
+    }
 
     #[test]
     fn accepts_youtube_watch_and_short_links() {
