@@ -32,7 +32,7 @@ Dapo/
     └── settings.ini
 ```
 
-程式會優先從執行檔旁 `lib` 目錄的 `yt-dlp.exe` 尋找工具，也支援 `lib/yt-dlp/yt-dlp.exe`，找不到才使用 `PATH`。開發執行時也會從專案目錄的 `lib` 尋找。在 YouTube 輸入欄下方按「Update」可檢查 yt-dlp 最新 release；若有新版，程式會下載、驗證並更新執行檔。加入 YouTube 影片或播放清單網址後，yt-dlp 會讀取影片曲名、作者與縮圖；播放清單中的影片會逐首加入佇列，播放清單網址不會直接當成音訊來源。播放時以 HTTPS Range 請求分段讀取，背景由 Symphonia 解碼並預緩衝，再交給 rodio 播放；音訊片段只暫存在記憶體，不建立完整音檔或暫存檔。若串流網址過期或伺服器暫拒 Range 請求，程式會重新解析網址並重試。不支援 Range 的來源會回報錯誤。mpv 與 FFmpeg 不再是播放需求。
+程式會優先從執行檔旁 `lib` 目錄的 `yt-dlp.exe` 尋找工具，也支援 `lib/yt-dlp/yt-dlp.exe`，找不到才使用 `PATH`。開發執行時也會從專案目錄的 `lib` 尋找。若右上方顯示「SETUP REQUIRED」，可按「Setup now」下載並安裝 yt-dlp。在 YouTube 輸入欄下方按「Update」可檢查 yt-dlp 最新 release；若有新版，程式會下載、驗證並更新執行檔。加入 YouTube 影片或播放清單網址後，yt-dlp 會讀取影片曲名、作者與縮圖；播放清單中的影片會逐首加入佇列，播放清單網址不會直接當成音訊來源。播放時以 HTTPS Range 請求分段讀取，背景由 Symphonia 解碼並預緩衝，再交給 rodio 播放；音訊片段只暫存在記憶體，不建立完整音檔或暫存檔。若串流網址過期或伺服器暫拒 Range 請求，程式會重新解析網址並重試。不支援 Range 的來源會回報錯誤。mpv 與 FFmpeg 不再是播放需求。
 
 播放模式、音量、Overlay 開關、位置及不透明度會保存至 `settings/settings.ini`，下次啟動時自動載入。可在 Settings 頁面最上方開啟或關閉 Now Playing Overlay。
 

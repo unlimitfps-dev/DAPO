@@ -257,6 +257,10 @@ enum AppMessage {
         result: Result<YtDlpUpdateOutcome, String>,
         ytdlp_available: bool,
     },
+    YtDlpSetupFinished {
+        result: Result<(), String>,
+        ytdlp_available: bool,
+    },
     TracksResolved {
         queue_revision: u64,
         tracks: Vec<YtDlpTrack>,
@@ -301,6 +305,7 @@ enum YtDlpUpdateOutcome {
 
 enum LibraryUpdateDialog {
     Updating,
+    SettingUp,
     Message { title: String, body: String },
 }
 
@@ -495,9 +500,36 @@ impl PlayerApp {
 
         let tx = self.messages_tx.clone();
         thread::spawn(move || {
-            let result = update_ytdlp_library();
+            let result = update_ytdlp_library(false);
             let ytdlp_available = command_available("yt-dlp", "--version");
             let _ = tx.send(AppMessage::YtDlpUpdateFinished {
+                result,
+                ytdlp_available,
+            });
+        });
+    }
+
+    fn setup_ytdlp(&mut self) {
+        if self.library_update_dialog.is_some() {
+            return;
+        }
+        self.library_update_dialog = Some(LibraryUpdateDialog::SettingUp);
+
+        let tx = self.messages_tx.clone();
+        thread::spawn(move || {
+            let update_result = update_ytdlp_library(true);
+            let ytdlp_available = command_available("yt-dlp", "--version");
+            let result = update_result.and_then(|_| {
+                if ytdlp_available {
+                    Ok(())
+                } else {
+                    Err(
+                        "yt-dlp was downloaded, but the environment check could not run it"
+                            .to_owned(),
+                    )
+                }
+            });
+            let _ = tx.send(AppMessage::YtDlpSetupFinished {
                 result,
                 ytdlp_available,
             });
@@ -730,7 +762,7 @@ impl PlayerApp {
                         self.ytdlp_available = ytdlp_available;
                     }
                     self.environment_checking = false;
-                    let status = match (audio_available, ytdlp_available) {
+                    let status = match (audio_available, self.ytdlp_available) {
                         (true, true) => "Ready to play".to_owned(),
                         (false, false) => "No audio output device; yt-dlp was not found".to_owned(),
                         (false, true) => "No audio output device was found".to_owned(),
@@ -758,6 +790,29 @@ impl PlayerApp {
                             "The yt-dlp library was updated successfully.".to_owned(),
                         ),
                         Err(error) => ("Update failed".to_owned(), error),
+                    };
+                    self.library_update_dialog = Some(LibraryUpdateDialog::Message { title, body });
+                    self.status = match (self.audio_available, self.ytdlp_available) {
+                        (true, true) => "Ready to play".to_owned(),
+                        (false, true) => "No audio output device was found".to_owned(),
+                        (true, false) => "yt-dlp is not available".to_owned(),
+                        (false, false) => {
+                            "No audio output device; yt-dlp is not available".to_owned()
+                        }
+                    };
+                }
+                AppMessage::YtDlpSetupFinished {
+                    result,
+                    ytdlp_available,
+                } => {
+                    self.ytdlp_available = ytdlp_available;
+                    self.ytdlp_rechecked = true;
+                    let (title, body) = match result {
+                        Ok(()) => (
+                            "Setup complete".to_owned(),
+                            "All dependencies have downloaded successfully".to_owned(),
+                        ),
+                        Err(error) => ("Setup failed".to_owned(), error),
                     };
                     self.library_update_dialog = Some(LibraryUpdateDialog::Message { title, body });
                     self.status = match (self.audio_available, self.ytdlp_available) {
@@ -1462,25 +1517,56 @@ impl eframe::App for PlayerApp {
                                 self.settings_open = true;
                             }
                             ui.add_space(12.0);
-                            ui.label(
-                                RichText::new(if self.environment_checking {
-                                    "●  CHECKING"
-                                } else if self.audio_available && self.ytdlp_available {
-                                    "●  CONNECTED"
-                                } else {
-                                    "●  SETUP REQUIRED"
-                                })
-                                .size(10.0)
-                                .color(
-                                    if self.environment_checking {
-                                        MUTED
-                                    } else if self.audio_available && self.ytdlp_available {
-                                        Color32::from_rgb(119, 220, 166)
-                                    } else {
-                                        Color32::from_rgb(244, 165, 100)
+                            ui.vertical(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(if self.environment_checking {
+                                                "●  CHECKING"
+                                            } else if self.audio_available && self.ytdlp_available {
+                                                "●  CONNECTED"
+                                            } else {
+                                                "●  SETUP REQUIRED"
+                                            })
+                                            .size(10.0)
+                                            .color(
+                                                if self.environment_checking {
+                                                    MUTED
+                                                } else if self.audio_available
+                                                    && self.ytdlp_available
+                                                {
+                                                    Color32::from_rgb(119, 220, 166)
+                                                } else {
+                                                    Color32::from_rgb(244, 165, 100)
+                                                },
+                                            ),
+                                        );
                                     },
-                                ),
-                            );
+                                );
+                                if !self.environment_checking
+                                    && !(self.audio_available && self.ytdlp_available)
+                                    && ui
+                                        .with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new("Setup now")
+                                                            .size(10.0)
+                                                            .underline()
+                                                            .color(ACCENT),
+                                                    )
+                                                    .frame(false),
+                                                )
+                                                .clicked()
+                                            },
+                                        )
+                                        .inner
+                                {
+                                    self.setup_ytdlp();
+                                }
+                            });
                         });
                     });
                     ui.add_space(24.0);
@@ -1921,6 +2007,14 @@ fn draw_library_update_dialog(app: &mut PlayerApp, context: &egui::Context) {
                         ui.spinner();
                         ui.add_space(8.0);
                         ui.label(RichText::new("Updating yt-dlp library...").color(TEXT));
+                    });
+                }
+                LibraryUpdateDialog::SettingUp => {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(18.0);
+                        ui.spinner();
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Downloading dependencies...").color(TEXT));
                     });
                 }
                 LibraryUpdateDialog::Message { title, body } => {
@@ -2441,7 +2535,7 @@ fn command_available(command: &str, version_arg: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn update_ytdlp_library() -> Result<YtDlpUpdateOutcome, String> {
+fn update_ytdlp_library(force_download: bool) -> Result<YtDlpUpdateOutcome, String> {
     const RELEASE_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
     const MAX_YTDLP_BYTES: u64 = 100 * 1024 * 1024;
 
@@ -2469,9 +2563,13 @@ fn update_ytdlp_library() -> Result<YtDlpUpdateOutcome, String> {
     let latest_version = release["tag_name"]
         .as_str()
         .ok_or_else(|| "GitHub did not provide a yt-dlp release version".to_owned())?;
-    if let Some(current_version) = installed_ytdlp_version()? {
-        if normalized_ytdlp_version(&current_version) == normalized_ytdlp_version(latest_version) {
-            return Ok(YtDlpUpdateOutcome::UpToDate);
+    if !force_download {
+        if let Some(current_version) = installed_ytdlp_version()? {
+            if normalized_ytdlp_version(&current_version)
+                == normalized_ytdlp_version(latest_version)
+            {
+                return Ok(YtDlpUpdateOutcome::UpToDate);
+            }
         }
     }
 
@@ -2604,11 +2702,7 @@ fn ytdlp_update_path() -> Result<std::path::PathBuf, String> {
     }
     roots
         .first()
-        .map(|root| {
-            root.join("lib")
-                .join("yt-dlp")
-                .join(executable_name("yt-dlp"))
-        })
+        .map(|root| root.join("lib").join(executable_name("yt-dlp")))
         .ok_or_else(|| "Could not locate the DAPO application directory".to_owned())
 }
 
